@@ -265,6 +265,86 @@ router.get('/:idTorneo/resultados/publicos/completo', verificarToken, permitirRo
     }
 });
 
+router.get('/:idTorneo/live', async (req, res) => {
+    const idTorneo = idValido(req.params.idTorneo);
+    if (!idTorneo) return res.status(400).json({ mensaje: 'El torneo indicado no es válido' });
+    try {
+        const [competidores] = await db.execute(
+            `SELECT DISTINCT u.idUsuario, CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre, p.pais
+             FROM usuarios_x_torneo ux
+             INNER JOIN usuarios u ON u.idUsuario = ux.idUsuario
+             LEFT JOIN paises p ON p.idPais = u.idPais
+             WHERE ux.idTorneo = ?
+             ORDER BY nombre`,
+            [idTorneo]
+        );
+        const [filas] = await db.execute(
+            `SELECT rct.idRonda, rct.idCategoria, c.categoria, r.ronda, r.porcentajeAvance,
+                    f.formato, f.cantidad_Solves AS cantidadIntentos,
+                    u.idUsuario, CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre, p.pais,
+                    i.id AS idIntento, i.tiempo, i.penalizacion
+             FROM rondas_x_categoria_x_torneo rct
+             INNER JOIN categorias c ON c.idCategoria = rct.idCategoria
+             INNER JOIN rondas r ON r.idRonda = rct.idRonda
+             LEFT JOIN formato_x_categoria_x_torneo fct
+                ON fct.idTorneo = rct.idTorneo AND fct.idCategoria = rct.idCategoria
+             LEFT JOIN formatos f ON f.idFormato = fct.idFormato
+             INNER JOIN categorias_x_inscripcion ci
+                ON ci.idTorneo = rct.idTorneo AND ci.idCategoria = rct.idCategoria
+             INNER JOIN usuarios u ON u.idUsuario = ci.idUsuario
+             LEFT JOIN paises p ON p.idPais = u.idPais
+             LEFT JOIN intentos_x_competidor i
+                ON i.idTorneo = rct.idTorneo AND i.idRonda = rct.idRonda AND i.idUsuario = u.idUsuario
+             WHERE rct.idTorneo = ?
+             ORDER BY c.idCategoria, rct.idRonda, u.Nombre, u.apellido, i.id`,
+            [idTorneo]
+        );
+        const rondas = new Map();
+        for (const fila of filas) {
+            const idRonda = Number(fila.idRonda);
+            if (!rondas.has(idRonda)) {
+                rondas.set(idRonda, {
+                    idRonda: fila.idRonda,
+                    idCategoria: fila.idCategoria,
+                    categoria: fila.categoria,
+                    ronda: fila.ronda,
+                    porcentajeAvance: fila.porcentajeAvance,
+                    formato: fila.formato,
+                    cantidadIntentos: fila.cantidadIntentos,
+                    competidores: new Map()
+                });
+            }
+            const ronda = rondas.get(idRonda);
+            const idUsuario = Number(fila.idUsuario);
+            if (!ronda.competidores.has(idUsuario)) {
+                ronda.competidores.set(idUsuario, {
+                    idUsuario,
+                    nombre: fila.nombre,
+                    pais: fila.pais,
+                    intentos: []
+                });
+            }
+            if (fila.idIntento !== null) {
+                const intento = ['DNF', 'DNS'].includes(String(fila.penalizacion).toUpperCase())
+                    ? String(fila.penalizacion).toUpperCase()
+                    : `${tiempoLegible(fila.tiempo)}${fila.penalizacion === '+2' ? '+2' : ''}`;
+                ronda.competidores.get(idUsuario).intentos.push(intento);
+            }
+        }
+
+        return res.json({
+            competidores,
+            rondas: [...rondas.values()].map((ronda) => ({
+                ...ronda,
+                competidores: [...ronda.competidores.values()]
+            }))
+        });
+    } catch (error) {
+        console.error('Error al obtener los datos en vivo del torneo:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudieron obtener los datos en vivo del torneo' });
+    }
+});
+
 router.get('/:idTorneo/resultados/rondas/:idRonda', verificarToken, permitirRoles(ROLES.ORGANIZADOR, ROLES.DELEGADO, ROLES.COMPETIDOR, ROLES.JUEZ), async (req, res) => {
     const idTorneo = idValido(req.params.idTorneo);
     const idRonda = idValido(req.params.idRonda);
