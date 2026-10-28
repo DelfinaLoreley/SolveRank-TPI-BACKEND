@@ -10,8 +10,22 @@ const app = express();
 app.use(express.json({ limit: '8mb' }));
 app.use('/uploads/torneos', express.static(path.join(__dirname, '../public/torneos'), { index: false, dotfiles: 'deny' }));
 app.use(cookieParser());
+const allowedFrontendOrigins = new Set(
+    (process.env.CORS_ALLOWED_ORIGINS || 'https://solverankbackend.vercel.app/')
+        .split(',')
+        .map((origin) => origin.trim().replace(/\/$/, ''))
+        .filter(Boolean)
+);
+if (process.env.NODE_ENV !== 'production') {
+    allowedFrontendOrigins.add('http://localhost:5173');
+    allowedFrontendOrigins.add('http://127.0.0.1:5173');
+}
+
 app.use(cors({
-    origin: true, // 'http://localhost:5173',
+    origin: (origin, callback) => {
+        if (!origin || allowedFrontendOrigins.has(origin)) return callback(null, true);
+        return callback(new Error('Origen no permitido por CORS'));
+    },
     credentials: true
 }));
 

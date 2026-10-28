@@ -23,7 +23,7 @@ const EVENTOS = new Map([
 let motorPromise;
 function cargarMotor() {
     if (!motorPromise) {
-        const archivo = path.resolve(__dirname, '../../../../port/dist/index.js');
+        const archivo = path.resolve(__dirname, '../../../port/dist/index.js');
         motorPromise = import(pathToFileURL(archivo).href).catch((error) => {
             motorPromise = null;
             throw error;
