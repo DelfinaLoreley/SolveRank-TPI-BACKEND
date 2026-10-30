@@ -973,7 +973,7 @@ router.get('/detalle/:idTorneo', async (req, res) => {
                     DATE_FORMAT(t.Fecha_Inicio_Inscripcion, '%Y-%m-%d %H:%i:%s') AS Fecha_Inicio_Inscripcion,
                     DATE_FORMAT(t.Fecha_fin_Inscripcion, '%Y-%m-%d %H:%i:%s') AS Fecha_fin_Inscripcion,
                     t.limite_participantes, t.pathImagen, t.Lugar_Venue,
-                    t.direccion, t.Contacto_Organizador, t.observacion,
+                    t.direccion, t.Contacto_Organizador,
                     p.pais, pr.provincia, c.ciudad,
                     COUNT(DISTINCT ux.idUsuario) AS inscriptos,
                     CONCAT_WS(' ', org.Nombre, org.apellido) AS organizador
@@ -1053,7 +1053,7 @@ router.get('/detalle/:idTorneo', async (req, res) => {
                 categorias: categoriasDetalle,
                 jueces: jueces.map((item) => item.nombre),
                 delegados: delegados.map((item) => item.nombre),
-                importante: torneos[0].observacion ? [torneos[0].observacion] : []
+                importante: []
             },
             categorias,
             cronograma
