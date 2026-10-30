@@ -117,7 +117,7 @@ router.get('/torneos/:idTorneo/listado', verificarToken, permitirRoles(ROLES.ORG
         }
         const [filas] = await db.execute(
             `SELECT m.idRonda, m.grupo, m.numeroMezcla, m.mezcla,
-                    m.versionGenerador, c.idCategoria, c.categoria, r.ronda
+                    c.idCategoria, c.categoria, r.ronda
              FROM mezclas m
              INNER JOIN rondas_x_categoria_x_torneo rct
                 ON rct.idTorneo = m.idTorneo AND rct.idRonda = m.idRonda
@@ -206,14 +206,12 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
             await connection.rollback();
             return res.status(409).json({ mensaje: 'Otro proceso ya generó mezclas para este grupo' });
         }
-
-        const versionGenerador = `tnoodle-native ${lote.engine.portVersion} (motor ${lote.engine.version})`;
         const filas = secuencias.map((mezcla, indice) => [
-            idTorneo, req.usuario.idUsuario, idRonda, grupo, indice + 1, mezcla, versionGenerador
+            idTorneo, req.usuario.idUsuario, idRonda, grupo, indice + 1, mezcla
         ]);
         await connection.query(
             `INSERT INTO mezclas
-                (idTorneo, idUsuario, idRonda, grupo, numeroMezcla, mezcla, versionGenerador)
+                (idTorneo, idUsuario, idRonda, grupo, numeroMezcla, mezcla)
              VALUES ?`,
             [filas]
         );
@@ -229,7 +227,6 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
             grupo,
             cantidad: secuencias.length,
             intentos: lote.count,
-            versionGenerador,
             mezclas: secuencias.map((mezcla, indice) => ({ numeroMezcla: indice + 1, mezcla }))
         });
     } catch (error) {
@@ -262,7 +259,7 @@ router.get('/torneos/:idTorneo/rondas/:idRonda', verificarToken, async (req, res
             return res.status(403).json({ mensaje: 'No tenés acceso a las mezclas de este torneo' });
         }
         const [mezclas] = await db.execute(
-            `SELECT numeroMezcla, mezcla, versionGenerador, generadoEn
+            `SELECT numeroMezcla, mezcla, generadoEn
              FROM mezclas
              WHERE idTorneo = ? AND idRonda = ? AND grupo = ?
              ORDER BY numeroMezcla`,
