@@ -193,8 +193,38 @@ router.get('/:idTorneo/resultados/acceso', verificarToken, permitirRoles(ROLES.O
     }
 });
 
+// Metadatos de rondas para que cualquier visitante pueda consultar resultados en modo lectura.
+router.get('/:idTorneo/resultados/acceso-publico', async (req, res) => {
+    const idTorneo = idValido(req.params.idTorneo);
+    if (!idTorneo) return res.status(400).json({ mensaje: 'El torneo indicado no es válido' });
+    try {
+        const [torneos] = await db.execute('SELECT idTorneo FROM torneos WHERE idTorneo = ?', [idTorneo]);
+        if (!torneos.length) return res.status(404).json({ mensaje: 'No se encontró el torneo' });
+        const [rondas] = await db.execute(
+            `SELECT rct.idRonda, rct.idCategoria, c.categoria, r.ronda,
+                    r.tiempoLimite, r.porcentajeAvance, f.formato, f.cantidad_Solves AS cantidadIntentos,
+                    (SELECT COUNT(DISTINCT ci.idUsuario)
+                     FROM categorias_x_inscripcion ci
+                     WHERE ci.idTorneo = rct.idTorneo AND ci.idCategoria = rct.idCategoria) AS totalCompetidores
+             FROM rondas_x_categoria_x_torneo rct
+             INNER JOIN categorias c ON c.idCategoria = rct.idCategoria
+             INNER JOIN rondas r ON r.idRonda = rct.idRonda
+             LEFT JOIN formato_x_categoria_x_torneo fct
+                ON fct.idTorneo = rct.idTorneo AND fct.idCategoria = rct.idCategoria
+             LEFT JOIN formatos f ON f.idFormato = fct.idFormato
+             WHERE rct.idTorneo = ?
+             ORDER BY c.categoria, rct.idRonda`,
+            [idTorneo]
+        );
+        return res.json({ rondas });
+    } catch (error) {
+        console.error('Error al consultar rondas públicas del torneo:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudieron consultar las rondas del torneo' });
+    }
+});
+
 // Vista pública de resultados del torneo para competidores y jueces.
-router.get('/:idTorneo/resultados/publicos/completo', verificarToken, permitirRoles(ROLES.COMPETIDOR, ROLES.JUEZ), async (req, res) => {
+router.get('/:idTorneo/resultados/publicos/completo', async (req, res) => {
     const idTorneo = idValido(req.params.idTorneo);
     if (!idTorneo) return res.status(400).json({ mensaje: 'El torneo indicado no es válido' });
     try {
