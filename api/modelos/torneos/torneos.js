@@ -5,8 +5,37 @@ const path = require('path');
 const crypto = require('crypto');
 const verificarToken = require('../../middleware/authMiddleware');
 const { ROLES, permitirRoles } = require('../../middleware/autorizacion');
+const { obtenerMarcasTiempos, invalidarCacheMarcas } = require('./marcasTiempos');
 
 const CATEGORIAS_EXCLUIDAS_SQL = "LOWER(TRIM(categoria)) NOT IN ('3x3x3 fmc', '3x3x3 multi-blind', '3x3 fm', '3x3 mbld')";
+
+async function responderMarcasTiempos(req, res) {
+    const paresEntrada = Array.isArray(req.body?.pares)
+        ? req.body.pares
+        : (typeof req.query.pares === 'string' ? req.query.pares.split(',') : []);
+    if (paresEntrada.some((par) => typeof par !== 'string')) {
+        return res.status(400).json({ mensaje: 'La lista de competidores para consultar marcas no es válida' });
+    }
+    const pares = paresEntrada.filter(Boolean).map((par) => {
+        const partes = par.split(':');
+        if (partes.length !== 2) return { idCategoria: NaN, idUsuario: NaN };
+        const [idCategoria, idUsuario] = partes.map(Number);
+        return { idCategoria, idUsuario };
+    });
+    if (pares.length > 1000 || pares.some(({ idCategoria, idUsuario }) =>
+        !Number.isSafeInteger(idCategoria) || idCategoria <= 0
+        || !Number.isSafeInteger(idUsuario) || idUsuario <= 0
+    )) return res.status(400).json({ mensaje: 'La lista de competidores para consultar marcas no es válida' });
+    try {
+        return res.json({ marcas: await obtenerMarcasTiempos(pares) });
+    } catch (error) {
+        console.error('Error al consultar marcas de tiempos:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudieron consultar los récords personales y mundiales' });
+    }
+}
+
+router.get('/marcas-tiempos', responderMarcasTiempos);
+router.post('/marcas-tiempos', responderMarcasTiempos);
 
 router.get('/buscar', async (req, res) => {
     const texto = typeof req.query.texto === 'string' ? req.query.texto.trim() : '';
@@ -362,11 +391,27 @@ router.get('/:idTorneo/live', async (req, res) => {
             }
         }
 
-        return res.json({
-            competidores,
-            rondas: [...rondas.values()].map((ronda) => ({
+        const rondasResultado = [...rondas.values()].map((ronda) => ({
                 ...ronda,
                 competidores: [...ronda.competidores.values()]
+            }));
+        const pares = rondasResultado.flatMap((ronda) => ronda.competidores.map((competidor) => ({
+            idCategoria: Number(ronda.idCategoria),
+            idUsuario: Number(competidor.idUsuario)
+        })));
+        const marcas = await obtenerMarcasTiempos(pares);
+        const marcasPorCompetidor = new Map(marcas.map((marca) => [
+            `${marca.idCategoria}:${marca.idUsuario}`,
+            marca
+        ]));
+        return res.json({
+            competidores,
+            rondas: rondasResultado.map((ronda) => ({
+                ...ronda,
+                competidores: ronda.competidores.map((competidor) => ({
+                    ...competidor,
+                    marcas: marcasPorCompetidor.get(`${ronda.idCategoria}:${competidor.idUsuario}`) || null
+                }))
             }))
         });
     } catch (error) {
@@ -512,6 +557,7 @@ router.post('/:idTorneo/resultados/rondas/:idRonda', verificarToken, permitirRol
         };
         for (const intento of resultados) await insertarIntento(intento);
         await connection.commit();
+        invalidarCacheMarcas();
         return res.json({ mensaje: 'Se guardaron los resultados del competidor' });
     } catch (error) {
         if (connection) await connection.rollback();
@@ -557,7 +603,7 @@ router.get('/records', async (req, res) => {
                     DATE_FORMAT(t.fecha_Inicio, '%Y-%m-%d') AS fechaTorneo,
                     CASE
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('DNF', 'DNS') OR i.tiempo IS NULL THEN NULL
-                        ELSE ROUND((TIME_TO_SEC(i.tiempo) + MICROSECOND(i.tiempo) / 1000000
+                        ELSE ROUND((TIME_TO_SEC(i.tiempo)
                             + CASE WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('+2', '2') THEN 2 ELSE 0 END) * 100)
                     END AS tiempoCentesimas
              FROM intentos_x_competidor i
@@ -678,7 +724,7 @@ router.get('/rankings', async (req, res) => {
                     p.pais, g.genero,
                     CASE
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('DNF', 'DNS') OR i.tiempo IS NULL THEN NULL
-                        ELSE ROUND((TIME_TO_SEC(i.tiempo) + MICROSECOND(i.tiempo) / 1000000
+                        ELSE ROUND((TIME_TO_SEC(i.tiempo)
                             + CASE WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('+2', '2') THEN 2 ELSE 0 END) * 100)
                     END AS tiempoCentesimas
              FROM intentos_x_competidor i
@@ -841,8 +887,8 @@ router.get('/ranking/:idCategoria', async (req, res) => {
                     MIN(CASE
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('DNF', 'DNS') THEN NULL
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('+2', '2')
-                            THEN TIME_TO_SEC(i.tiempo) + MICROSECOND(i.tiempo) / 1000000 + 2
-                        ELSE TIME_TO_SEC(i.tiempo) + MICROSECOND(i.tiempo) / 1000000
+                            THEN TIME_TO_SEC(i.tiempo) + 2
+                        ELSE TIME_TO_SEC(i.tiempo)
                     END) AS mejorTiempo
              FROM intentos_x_competidor i
              INNER JOIN rondas_x_categoria_x_torneo rct
