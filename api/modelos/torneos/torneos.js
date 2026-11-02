@@ -86,6 +86,26 @@ function idValido(valor) {
     return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+function fechaTorneoValida(valor, conHora = false) {
+    if (typeof valor !== 'string') return false;
+    const coincidencia = conHora
+        ? valor.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/)
+        : valor.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!coincidencia) return false;
+
+    const [, anio, mes, dia] = coincidencia;
+    const fecha = new Date(Date.UTC(Number(anio), Number(mes) - 1, Number(dia)));
+    const fechaValida = fecha.getUTCFullYear() === Number(anio)
+        && fecha.getUTCMonth() === Number(mes) - 1
+        && fecha.getUTCDate() === Number(dia);
+    if (!fechaValida || !conHora) return fechaValida;
+
+    const hora = Number(coincidencia[4]);
+    const minuto = Number(coincidencia[5]);
+    const segundo = Number(coincidencia[6] || 0);
+    return hora < 24 && minuto < 60 && segundo < 60;
+}
+
 async function verificarAccesoResultados(connection, usuario, idTorneo) {
     const [torneos] = await connection.execute(
         'SELECT idTorneo, idUsuario AS idOrganizador FROM torneos WHERE idTorneo = ?',
@@ -997,7 +1017,7 @@ router.get('/detalle/:idTorneo', async (req, res) => {
     }
     try {
         const [torneos] = await db.execute(
-            `SELECT t.idTorneo, t.nombre, t.descripcion,
+            `SELECT t.idTorneo, t.idUsuario AS idOrganizador, t.nombre, t.descripcion,
                     DATE_FORMAT(t.fecha_Inicio, '%Y-%m-%d %H:%i:%s') AS fecha_Inicio,
                     DATE_FORMAT(t.fecha_fin, '%Y-%m-%d %H:%i:%s') AS fecha_fin,
                     DATE_FORMAT(t.Fecha_Inicio_Inscripcion, '%Y-%m-%d %H:%i:%s') AS Fecha_Inicio_Inscripcion,
@@ -1369,6 +1389,151 @@ router.get('/:idTorneo/mis-rondas', verificarToken, permitirRoles(ROLES.ORGANIZA
     } catch (error) {
         console.error('Error al listar rondas del torneo:', error.message);
         return res.status(500).json({ mensaje: 'No se pudieron obtener las rondas del torneo' });
+    }
+});
+
+router.put('/:idTorneo', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, res) => {
+    const idTorneo = idValido(req.params.idTorneo);
+    if (!idTorneo) return res.status(400).json({ mensaje: 'El torneo indicado no es válido' });
+
+    const body = req.body || {};
+    const fechaInicio = typeof body.fecha_Inicio === 'string' ? body.fecha_Inicio.replace('T', ' ') : '';
+    const fechaFin = typeof body.fecha_fin === 'string' ? body.fecha_fin.replace('T', ' ') : '';
+    const fechaInicioInscripcion = body.Fecha_Inicio_Inscripcion;
+    const fechaFinInscripcion = body.Fecha_fin_Inscripcion;
+    const fechasValidas = fechaTorneoValida(fechaInicio, true)
+        && fechaTorneoValida(fechaFin, true)
+        && fechaTorneoValida(fechaInicioInscripcion)
+        && fechaTorneoValida(fechaFinInscripcion);
+    if (!fechasValidas || fechaInicio >= fechaFin ||
+        fechaInicioInscripcion > fechaFinInscripcion || fechaFinInscripcion > fechaInicio.slice(0, 10)) {
+        return res.status(400).json({ mensaje: 'Las fechas del torneo o de inscripción no son coherentes' });
+    }
+    if (typeof body.nombre !== 'string' || !body.nombre.trim() || body.nombre.trim().length > 100 ||
+        typeof body.Contacto_Organizador !== 'string' || !body.Contacto_Organizador.trim() || body.Contacto_Organizador.trim().length > 250 ||
+        typeof body.direccion !== 'string' || !body.direccion.trim() || body.direccion.trim().length > 150 ||
+        !Number.isSafeInteger(Number(body.limite_participantes)) || Number(body.limite_participantes) < 1 ||
+        Number(body.limite_participantes) > 10000 ||
+        (body.descripcion != null && (typeof body.descripcion !== 'string' || body.descripcion.length > 1000)) ||
+        (body.Lugar_Venue != null && typeof body.Lugar_Venue !== 'string')) {
+        return res.status(400).json({ mensaje: 'Hay datos del torneo con formato o longitud inválidos' });
+    }
+
+    let connection;
+    try {
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+        const [propios] = await connection.execute(
+            `SELECT idTorneo, Fecha_Inicio_Inscripcion > CURDATE() AS periodoEditable
+             FROM torneos WHERE idTorneo = ? AND idUsuario = ? FOR UPDATE`,
+            [idTorneo, req.usuario.idUsuario]
+        );
+        if (!propios.length) {
+            await connection.rollback();
+            const [existentes] = await db.execute('SELECT idTorneo FROM torneos WHERE idTorneo = ?', [idTorneo]);
+            return res.status(existentes.length ? 403 : 404).json({
+                mensaje: existentes.length ? 'Solo quien creó el torneo puede editarlo' : 'No se encontró el torneo'
+            });
+        }
+        if (!propios[0].periodoEditable) {
+            await connection.rollback();
+            return res.status(409).json({ mensaje: 'El torneo solo se puede editar antes de que abra la inscripción' });
+        }
+        const [[inscripciones]] = await connection.execute(
+            'SELECT COUNT(*) AS total FROM usuarios_x_torneo WHERE idTorneo = ?',
+            [idTorneo]
+        );
+        if (Number(body.limite_participantes) < Number(inscripciones.total)) {
+            await connection.rollback();
+            return res.status(400).json({ mensaje: 'El límite no puede ser menor a la cantidad de competidores inscriptos' });
+        }
+
+        await connection.execute(
+            `UPDATE torneos
+             SET nombre = ?, fecha_Inicio = ?, fecha_fin = ?,
+                 Fecha_Inicio_Inscripcion = ?, Fecha_fin_Inscripcion = ?,
+                 Contacto_Organizador = ?, descripcion = ?, Lugar_Venue = ?,
+                 direccion = ?, limite_participantes = ?
+             WHERE idTorneo = ? AND idUsuario = ?`,
+            [
+                body.nombre.trim(), fechaInicio.length === 16 ? `${fechaInicio}:00` : fechaInicio,
+                fechaFin.length === 16 ? `${fechaFin}:00` : fechaFin,
+                fechaInicioInscripcion, fechaFinInscripcion,
+                body.Contacto_Organizador.trim(), body.descripcion ?? null,
+                body.Lugar_Venue?.trim() || null, body.direccion.trim(),
+                Number(body.limite_participantes), idTorneo, req.usuario.idUsuario
+            ]
+        );
+        await connection.commit();
+        return res.json({ mensaje: 'Torneo actualizado correctamente' });
+    } catch (error) {
+        if (connection) await connection.rollback();
+        console.error('Error al editar torneo:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudo actualizar el torneo' });
+    } finally {
+        connection?.release();
+    }
+});
+
+router.delete('/:idTorneo', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, res) => {
+    const idTorneo = idValido(req.params.idTorneo);
+    if (!idTorneo) return res.status(400).json({ mensaje: 'El torneo indicado no es válido' });
+
+    let connection;
+    try {
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+        const [torneos] = await connection.execute(
+            'SELECT idTorneo FROM torneos WHERE idTorneo = ? AND idUsuario = ? FOR UPDATE',
+            [idTorneo, req.usuario.idUsuario]
+        );
+        if (!torneos.length) {
+            await connection.rollback();
+            const [existentes] = await db.execute('SELECT idTorneo FROM torneos WHERE idTorneo = ?', [idTorneo]);
+            return res.status(existentes.length ? 403 : 404).json({
+                mensaje: existentes.length ? 'Solo quien creó el torneo puede eliminarlo' : 'No se encontró el torneo'
+            });
+        }
+        const [periodo] = await connection.execute(
+            'SELECT Fecha_Inicio_Inscripcion > CURDATE() AS editable FROM torneos WHERE idTorneo = ?',
+            [idTorneo]
+        );
+        if (!periodo[0]?.editable) {
+            await connection.rollback();
+            return res.status(409).json({ mensaje: 'El torneo solo se puede eliminar antes de que abra la inscripción' });
+        }
+
+        const [rondas] = await connection.execute(
+            'SELECT idRonda FROM rondas_x_categoria_x_torneo WHERE idTorneo = ?',
+            [idTorneo]
+        );
+        await connection.execute('DELETE FROM intentos_x_competidor WHERE idTorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM mezclas WHERE idTorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM categorias_x_inscripcion WHERE idTorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM usuarios_x_torneo WHERE idTorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM jueces_x_torneo WHERE idTorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM delegados_X_torneo WHERE idtorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM cronograma_x_torneo WHERE idtorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM formato_x_categoria_x_torneo WHERE idTorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM rondas_x_categoria_x_torneo WHERE idTorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM categorias_x_torneo WHERE idTorneo = ?', [idTorneo]);
+        await connection.execute('DELETE FROM torneos_favoritos WHERE idTorneo = ?', [idTorneo]);
+        if (rondas.length) {
+            const idsRondas = rondas.map((ronda) => ronda.idRonda);
+            await connection.execute(
+                `DELETE FROM rondas WHERE idRonda IN (${idsRondas.map(() => '?').join(',')})`,
+                idsRondas
+            );
+        }
+        await connection.execute('DELETE FROM torneos WHERE idTorneo = ?', [idTorneo]);
+        await connection.commit();
+        return res.json({ mensaje: 'Torneo eliminado correctamente' });
+    } catch (error) {
+        if (connection) await connection.rollback();
+        console.error('Error al eliminar torneo:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudo eliminar el torneo' });
+    } finally {
+        connection?.release();
     }
 });
 
