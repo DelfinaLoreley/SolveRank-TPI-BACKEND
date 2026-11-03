@@ -11,7 +11,7 @@ app.use(express.json({ limit: '8mb' }));
 app.use('/uploads/torneos', express.static(path.join(__dirname, '../public/torneos'), { index: false, dotfiles: 'deny' }));
 app.use(cookieParser());
 const allowedFrontendOrigins = new Set(
-    (process.env.CORS_ALLOWED_ORIGINS || 'https://solverankbackend.vercel.app/')
+    (process.env.CORS_ALLOWED_ORIGINS || 'https://solverank.vercel.app/')
         .split(',')
         .map((origin) => origin.trim().replace(/\/$/, ''))
         .filter(Boolean)
