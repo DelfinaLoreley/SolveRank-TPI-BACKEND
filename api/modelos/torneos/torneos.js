@@ -1611,6 +1611,16 @@ router.post('/', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, r
         categorias.some((id) => !formatos[id] || !Array.isArray(rondas[id]) || !rondas[id].length)) {
         return res.status(400).json({ mensaje: 'Completá categorías, formatos, rondas y cronograma válidos' });
     }
+    const rondasFueraDeLimite = categorias.some((idCategoria) => {
+        const rondasCategoria = rondas[idCategoria];
+        if (rondasCategoria.length > 3 || rondasCategoria.length < 1) return true;
+        const preliminares = rondasCategoria.slice(0, -1);
+        return rondasCategoria[rondasCategoria.length - 1]?.nombre !== 'Final'
+            || preliminares.some((ronda, indice) => ronda?.nombre !== `Ronda ${indice + 1}`);
+    });
+    if (rondasFueraDeLimite) {
+        return res.status(400).json({ mensaje: 'Cada categoría debe tener hasta 3 rondas totales: rondas preliminares consecutivas y una Final' });
+    }
     if (typeof body.nombre !== 'string' || body.nombre.trim().length > 100 ||
         typeof body.Contacto_Organizador !== 'string' || body.Contacto_Organizador.trim().length > 250 ||
         typeof body.direccion !== 'string' || body.direccion.trim().length > 150 ||
