@@ -1381,7 +1381,8 @@ router.get('/mis-torneos', verificarToken, permitirRoles(ROLES.ORGANIZADOR), asy
                     COUNT(DISTINCT ux.idUsuario) AS inscriptos,
                     COUNT(DISTINCT cxt.idCategoria) AS categorias,
                     COUNT(DISTINCT rct.idRonda) AS rondasTotales,
-                    COUNT(DISTINCT CASE WHEN m.id IS NOT NULL THEN rct.idRonda END) AS rondasConMezclas
+                    COUNT(DISTINCT CASE WHEN m.id IS NOT NULL THEN rct.idRonda END) AS rondasConMezclas,
+                    MAX(COALESCE(ir.intentosRegistrados, 0)) AS intentosRegistrados
              FROM torneos t
              LEFT JOIN paises p ON p.idPais = t.idPais
              LEFT JOIN provincias pr ON pr.idProvincia = t.idProvicncia
@@ -1390,6 +1391,11 @@ router.get('/mis-torneos', verificarToken, permitirRoles(ROLES.ORGANIZADOR), asy
              LEFT JOIN categorias_x_torneo cxt ON cxt.idTorneo = t.idTorneo
              LEFT JOIN rondas_x_categoria_x_torneo rct ON rct.idTorneo = t.idTorneo
              LEFT JOIN mezclas m ON m.idTorneo = t.idTorneo AND m.idRonda = rct.idRonda
+             LEFT JOIN (
+                 SELECT idTorneo, COUNT(*) AS intentosRegistrados
+                 FROM intentos_x_competidor
+                 GROUP BY idTorneo
+             ) ir ON ir.idTorneo = t.idTorneo
              WHERE t.idUsuario = ?
              GROUP BY t.idTorneo
              ORDER BY t.fecha_Inicio`,
