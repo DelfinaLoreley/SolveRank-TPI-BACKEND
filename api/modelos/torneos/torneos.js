@@ -1699,7 +1699,10 @@ router.post('/', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, r
             const extension = esPng ? 'png' : 'jpg';
             const nombreArchivo = crypto.randomUUID() + '.' + extension;
             if (process.env.VERCEL === '1') {
-                if (!process.env.BLOB_READ_WRITE_TOKEN && !(process.env.BLOB_STORE_ID && process.env.VERCEL_OIDC_TOKEN)) {
+                // En las conexiones OIDC de Vercel, el token se entrega a la Function
+                // mediante el header x-vercel-oidc-token y no como variable de entorno.
+                // Por eso, BLOB_STORE_ID basta para detectar la configuración OIDC.
+                if (!process.env.BLOB_READ_WRITE_TOKEN && !process.env.BLOB_STORE_ID) {
                     throw Object.assign(new Error('Vercel Blob no está configurado para almacenar imágenes'), { code: 'BLOB_CONFIG_MISSING' });
                 }
                 const { put } = await import('@vercel/blob');
