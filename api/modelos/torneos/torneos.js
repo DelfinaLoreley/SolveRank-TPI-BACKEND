@@ -1645,6 +1645,7 @@ router.post('/', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, r
 
     let connection;
     let archivoImagenGuardado;
+    let archivoImagenBlob;
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
@@ -1691,17 +1692,31 @@ router.post('/', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, r
             const bufferImagen = Buffer.from(coincidencia[2], 'base64');
             const esPng = coincidencia[1] === 'png' && bufferImagen.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
             const esJpeg = coincidencia[1] === 'jpeg' && bufferImagen[0] === 0xff && bufferImagen[1] === 0xd8 && bufferImagen[2] === 0xff;
-            if (bufferImagen.length > 5 * 1024 * 1024 || (!esPng && !esJpeg)) {
+            if (bufferImagen.length > 3 * 1024 * 1024 || (!esPng && !esJpeg)) {
                 await connection.rollback();
-                return res.status(400).json({ mensaje: 'La imagen debe ser JPG o PNG y no superar los 5 MB' });
+                return res.status(400).json({ mensaje: 'La imagen debe ser JPG o PNG y no superar los 3 MB' });
             }
             const extension = esPng ? 'png' : 'jpg';
-            const nombreArchivo = `${crypto.randomUUID()}.${extension}`;
-            const directorio = path.join(__dirname, '../../../public/torneos');
-            await fs.mkdir(directorio, { recursive: true });
-            archivoImagenGuardado = path.join(directorio, nombreArchivo);
-            await fs.writeFile(archivoImagenGuardado, bufferImagen, { flag: 'wx' });
-            pathImagen = `/uploads/torneos/${nombreArchivo}`;
+            const nombreArchivo = crypto.randomUUID() + '.' + extension;
+            if (process.env.VERCEL === '1') {
+                if (!process.env.BLOB_READ_WRITE_TOKEN && !(process.env.BLOB_STORE_ID && process.env.VERCEL_OIDC_TOKEN)) {
+                    throw Object.assign(new Error('Vercel Blob no está configurado para almacenar imágenes'), { code: 'BLOB_CONFIG_MISSING' });
+                }
+                const { put } = await import('@vercel/blob');
+                const blob = await put('torneos/' + nombreArchivo, bufferImagen, {
+                    access: 'public',
+                    addRandomSuffix: false,
+                    contentType: esPng ? 'image/png' : 'image/jpeg'
+                });
+                pathImagen = blob.url;
+                archivoImagenBlob = blob.url;
+            } else {
+                const directorio = path.join(__dirname, '../../../public/torneos');
+                await fs.mkdir(directorio, { recursive: true });
+                archivoImagenGuardado = path.join(directorio, nombreArchivo);
+                await fs.writeFile(archivoImagenGuardado, bufferImagen, { flag: 'wx' });
+                pathImagen = '/uploads/torneos/' + nombreArchivo;
+            }
         }
 
         const columnas = ['idUsuario', ...camposTorneo];
@@ -1767,12 +1782,23 @@ router.post('/', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, r
     } catch (error) {
         if (connection) await connection.rollback();
         if (archivoImagenGuardado) await fs.unlink(archivoImagenGuardado).catch(() => {});
+        if (archivoImagenBlob) {
+            try {
+                const { del } = await import('@vercel/blob');
+                await del(archivoImagenBlob);
+            } catch (errorBorrado) {
+                console.error('No se pudo borrar la imagen del Blob tras fallar la creación:', errorBorrado.message);
+            }
+        }
         console.error('Error al crear torneo:', error.message);
         if (error.code === 'ER_NO_REFERENCED_ROW_2') {
             return res.status(400).json({ mensaje: 'El país, provincia o ciudad seleccionados no existen o no coinciden' });
         }
         if (error.code === 'INVALID_ROUND' || error.code === 'INVALID_SCHEDULE') {
             return res.status(400).json({ mensaje: 'La configuración de rondas o cronograma no es válida' });
+        }
+        if (error.code === 'BLOB_CONFIG_MISSING') {
+            return res.status(503).json({ mensaje: 'El almacenamiento de imágenes no está configurado en el servidor' });
         }
         return res.status(500).json({ mensaje: 'No se pudo crear el torneo' });
     } finally {
