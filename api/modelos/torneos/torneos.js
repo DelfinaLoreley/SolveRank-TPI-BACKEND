@@ -623,7 +623,10 @@ router.get('/records', async (req, res) => {
                     DATE_FORMAT(t.fecha_Inicio, '%Y-%m-%d') AS fechaTorneo,
                     CASE
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('DNF', 'DNS') OR i.tiempo IS NULL THEN NULL
-                        ELSE ROUND((TIME_TO_SEC(i.tiempo)
+                        ELSE ROUND(((HOUR(i.tiempo) * 3600
+                            + MINUTE(i.tiempo) * 60
+                            + SECOND(i.tiempo)
+                            + MICROSECOND(i.tiempo) / 1000000)
                             + CASE WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('+2', '2') THEN 2 ELSE 0 END) * 100)
                     END AS tiempoCentesimas
              FROM intentos_x_competidor i
@@ -744,7 +747,10 @@ router.get('/rankings', async (req, res) => {
                     p.pais, g.genero,
                     CASE
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('DNF', 'DNS') OR i.tiempo IS NULL THEN NULL
-                        ELSE ROUND((TIME_TO_SEC(i.tiempo)
+                        ELSE ROUND(((HOUR(i.tiempo) * 3600
+                            + MINUTE(i.tiempo) * 60
+                            + SECOND(i.tiempo)
+                            + MICROSECOND(i.tiempo) / 1000000)
                             + CASE WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('+2', '2') THEN 2 ELSE 0 END) * 100)
                     END AS tiempoCentesimas
              FROM intentos_x_competidor i
@@ -907,8 +913,8 @@ router.get('/ranking/:idCategoria', async (req, res) => {
                     MIN(CASE
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('DNF', 'DNS') THEN NULL
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('+2', '2')
-                            THEN TIME_TO_SEC(i.tiempo) + 2
-                        ELSE TIME_TO_SEC(i.tiempo)
+                            THEN HOUR(i.tiempo) * 3600 + MINUTE(i.tiempo) * 60 + SECOND(i.tiempo) + MICROSECOND(i.tiempo) / 1000000 + 2
+                        ELSE HOUR(i.tiempo) * 3600 + MINUTE(i.tiempo) * 60 + SECOND(i.tiempo) + MICROSECOND(i.tiempo) / 1000000
                     END) AS mejorTiempo
              FROM intentos_x_competidor i
              INNER JOIN rondas_x_categoria_x_torneo rct
