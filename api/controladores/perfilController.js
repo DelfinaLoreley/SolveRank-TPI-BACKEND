@@ -86,7 +86,10 @@ async function obtenerMiPerfil(req, res) {
                     u.Nombre AS nombre, u.apellido, u.idPais,
                     CASE
                         WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('DNF', 'DNS') OR i.tiempo IS NULL THEN NULL
-                        ELSE ROUND((TIME_TO_SEC(i.tiempo)
+                        ELSE ROUND(((HOUR(i.tiempo) * 3600
+                            + MINUTE(i.tiempo) * 60
+                            + SECOND(i.tiempo)
+                            + MICROSECOND(i.tiempo) / 1000000)
                             + CASE WHEN UPPER(COALESCE(i.penalizacion, '')) IN ('+2', '2') THEN 2 ELSE 0 END) * 100)
                     END AS tiempoCentesimas
              FROM intentos_x_competidor i
