@@ -98,7 +98,7 @@ async function callbackGoogle(req, res) {
 
         // Buscar primero por el identificador estable de Google
         const [cuentasGoogle] = await db.execute(
-            `SELECT idUsuario, Nombre, apellido, email, idPais
+            `SELECT idUsuario, Nombre, apellido, email, idPais, eliminado_en
              FROM usuarios
              WHERE google_id = ?`,
             [googleId]
@@ -106,6 +106,7 @@ async function callbackGoogle(req, res) {
 
         if (cuentasGoogle.length > 0) {
             const usuario = cuentasGoogle[0];
+            if (usuario.eliminado_en) return res.redirect(`${urlFrontend()}/?errorGoogle=cuenta-desactivada`);
 
             const token = crearToken(usuario.idUsuario);
             guardarToken(res, token);
@@ -115,7 +116,7 @@ async function callbackGoogle(req, res) {
         // Buscar una cuenta existente por correo verificado
         const [usuarios] = await db.execute(
             `SELECT idUsuario, Nombre, apellido, email,
-                    idPais, google_id
+                    idPais, google_id, eliminado_en
              FROM usuarios
              WHERE email = ?`,
             [email]
@@ -123,6 +124,7 @@ async function callbackGoogle(req, res) {
 
         if (usuarios.length > 0) {
             const usuario = usuarios[0];
+            if (usuario.eliminado_en) return res.redirect(`${urlFrontend()}/?errorGoogle=cuenta-desactivada`);
 
             // No reemplazar la identidad de otra cuenta de Google
             if (usuario.google_id) {
@@ -133,7 +135,7 @@ async function callbackGoogle(req, res) {
             await db.execute(
                 `UPDATE usuarios
                  SET google_id = ?, avatar_url = ?
-                 WHERE idUsuario = ? AND google_id IS NULL`,
+                 WHERE idUsuario = ? AND google_id IS NULL AND eliminado_en IS NULL`,
                 [googleId, perfil.picture || null, usuario.idUsuario]
             );
 

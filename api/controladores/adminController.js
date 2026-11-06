@@ -16,7 +16,7 @@ async function listarUsuarios(req, res) {
                     u.idPais, u.idTipoUsuario, t.Nombre AS rol, u.wcaid
              FROM usuarios u
              INNER JOIN tipos_usuarios t ON t.idTipoUsuario = u.idTipoUsuario
-             ${filtro}
+             ${filtro ? `${filtro} AND u.eliminado_en IS NULL` : 'WHERE u.eliminado_en IS NULL'}
              ORDER BY u.apellido, u.Nombre
              LIMIT 30`, parametros);
         return res.json({ usuarios });
@@ -54,7 +54,7 @@ async function cambiarRol(req, res) {
             'SELECT idTipoUsuario, Nombre FROM tipos_usuarios WHERE idTipoUsuario = ?', [tipoId]);
         if (!tipos.length) return res.status(400).json({ mensaje: 'El rol indicado no existe' });
         const [resultado] = await db.execute(
-            'UPDATE usuarios SET idTipoUsuario = ? WHERE idUsuario = ?', [tipoId, idUsuario]);
+            'UPDATE usuarios SET idTipoUsuario = ? WHERE idUsuario = ? AND eliminado_en IS NULL', [tipoId, idUsuario]);
         if (!resultado.affectedRows) return res.status(404).json({ mensaje: 'Usuario no encontrado' });
         return res.json({ mensaje: 'Rol actualizado correctamente', rol: tipos[0].Nombre });
     } catch (error) {
@@ -103,4 +103,62 @@ async function crearUsuario(req, res) {
     }
 }
 
-module.exports = { listarUsuarios, listarRoles, cambiarRol, crearUsuario };
+async function eliminarUsuario(req, res) {
+    const idUsuario = Number(req.params.idUsuario);
+    if (!Number.isSafeInteger(idUsuario) || idUsuario <= 0) {
+        return res.status(400).json({ mensaje: 'El usuario indicado no es válido' });
+    }
+    if (idUsuario === Number(req.usuario.idUsuario)) {
+        return res.status(400).json({ mensaje: 'No podés eliminar tu propia cuenta de administrador' });
+    }
+
+    let conexion;
+    try {
+        conexion = await db.getConnection();
+        await conexion.beginTransaction();
+        const [usuarios] = await conexion.execute(
+            `SELECT u.idUsuario, u.idTipoUsuario, t.Nombre AS rol
+             FROM usuarios u
+             INNER JOIN tipos_usuarios t ON t.idTipoUsuario = u.idTipoUsuario
+             WHERE u.idUsuario = ? AND u.eliminado_en IS NULL
+             FOR UPDATE`,
+            [idUsuario]
+        );
+        if (!usuarios.length) {
+            await conexion.rollback();
+            return res.status(404).json({ mensaje: 'No se encontró un usuario activo con ese ID' });
+        }
+
+        if (String(usuarios[0].rol).toLowerCase() === 'administrador') {
+            await conexion.execute(
+                'SELECT idTipoUsuario FROM tipos_usuarios WHERE idTipoUsuario = ? FOR UPDATE',
+                [usuarios[0].idTipoUsuario]
+            );
+            const [[admins]] = await conexion.execute(
+                `SELECT COUNT(*) AS total
+                 FROM usuarios
+                 WHERE idTipoUsuario = ? AND eliminado_en IS NULL`,
+                [usuarios[0].idTipoUsuario]
+            );
+            if (Number(admins.total) <= 1) {
+                await conexion.rollback();
+                return res.status(409).json({ mensaje: 'No se puede eliminar al último administrador activo' });
+            }
+        }
+
+        await conexion.execute(
+            'UPDATE usuarios SET eliminado_en = CURRENT_TIMESTAMP WHERE idUsuario = ? AND eliminado_en IS NULL',
+            [idUsuario]
+        );
+        await conexion.commit();
+        return res.json({ mensaje: 'Usuario eliminado correctamente' });
+    } catch (error) {
+        if (conexion) await conexion.rollback();
+        console.error('Error al eliminar usuario:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudo eliminar el usuario' });
+    } finally {
+        conexion?.release();
+    }
+}
+
+module.exports = { listarUsuarios, listarRoles, cambiarRol, crearUsuario, eliminarUsuario };

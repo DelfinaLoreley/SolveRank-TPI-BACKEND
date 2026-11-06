@@ -13,7 +13,8 @@ async function buscarCompetidores(req, res) {
              FROM usuarios u
              INNER JOIN tipos_usuarios tu ON tu.idTipoUsuario = u.idTipoUsuario
              LEFT JOIN paises p ON p.idPais = u.idPais
-             WHERE LOWER(tu.Nombre) IN ('competidor', 'juez')
+             WHERE u.eliminado_en IS NULL
+               AND LOWER(tu.Nombre) IN ('competidor', 'juez')
                AND (u.Nombre LIKE ? OR u.apellido LIKE ?
                     OR CONCAT_WS(' ', u.Nombre, u.apellido) LIKE ? OR u.wcaid LIKE ?)
              ORDER BY u.Nombre, u.apellido
@@ -72,7 +73,7 @@ async function obtenerMiPerfil(req, res) {
              LEFT JOIN paises p ON p.idPais = u.idPais
              LEFT JOIN generos g ON g.id = u.idGenero
              INNER JOIN tipos_usuarios t ON t.idTipoUsuario = u.idTipoUsuario
-             WHERE u.idUsuario = ?`,
+             WHERE u.idUsuario = ? AND u.eliminado_en IS NULL`,
             [idUsuario]
         );
         if (!perfil) return res.status(404).json({ mensaje: 'No se encontró el perfil' });
@@ -100,7 +101,7 @@ async function obtenerMiPerfil(req, res) {
                 ON fct.idTorneo = rct.idTorneo AND fct.idCategoria = rct.idCategoria
              INNER JOIN formatos f ON f.idFormato = fct.idFormato
              INNER JOIN categorias c ON c.idCategoria = rct.idCategoria
-             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario AND u.eliminado_en IS NULL
              WHERE t.fecha_fin < CURDATE() AND ${CATEGORIAS_EXCLUIDAS_SQL}
              ORDER BY c.idCategoria, i.idTorneo, i.idRonda, u.idUsuario, i.id`,
             []
