@@ -156,6 +156,7 @@ router.delete('/torneos/:idTorneo/categorias/:idCategoria/rondas/:idRonda', veri
     }
 
     let connection;
+    let etapa = 'consultar los datos de la ronda';
     try {
         const [rondas] = await db.execute(
             `SELECT t.idUsuario AS idOrganizador
@@ -238,6 +239,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
             return res.status(409).json({ mensaje: 'Este grupo ya tiene mezclas. No se regeneran ni reemplazan.' });
         }
 
+        etapa = 'cargar el generador';
         const motor = await cargarMotor();
         const opciones = { event: evento };
         const cantidadIntentos = Number(ronda.cantidadIntentos);
@@ -247,12 +249,14 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
             }
             opciones.count = cantidadIntentos;
         }
+        etapa = 'generar las secuencias';
         const lote = await motor.generateScrambles(opciones);
         const secuencias = lote.attempts.flatMap((intento) => intento.scrambles.map((mezcla) => mezcla.text));
         if (!secuencias.length || secuencias.length > MAX_MEZCLAS) {
             return res.status(422).json({ mensaje: 'El port devolvió una cantidad de mezclas no válida' });
         }
 
+        etapa = 'guardar las secuencias en la base de datos';
         connection = await db.getConnection();
         await connection.beginTransaction();
         await connection.execute('SELECT idTorneo FROM torneos WHERE idTorneo = ? FOR UPDATE', [idTorneo]);
@@ -289,7 +293,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
         });
     } catch (error) {
         if (connection) await connection.rollback();
-        console.error('Error al generar mezclas con el port:', error.message);
+        console.error(`Error al generar mezclas (${etapa}):`, error.code || error.name || 'ERROR', error.stack || error.message);
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(409).json({ mensaje: 'Este grupo ya tiene mezclas y no se pueden reemplazar' });
         }
