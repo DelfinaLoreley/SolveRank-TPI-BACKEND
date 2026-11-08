@@ -156,7 +156,6 @@ router.delete('/torneos/:idTorneo/categorias/:idCategoria/rondas/:idRonda', veri
     }
 
     let connection;
-    let etapa = 'consultar los datos de la ronda';
     try {
         const [rondas] = await db.execute(
             `SELECT t.idUsuario AS idOrganizador
@@ -217,6 +216,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
     }
 
     let connection;
+    let etapa = 'consultar los datos de la ronda';
     try {
         const ronda = await obtenerDatosRonda(idTorneo, idRonda);
         if (!ronda) return res.status(404).json({ mensaje: 'No se encontró la ronda en ese torneo' });
@@ -227,6 +227,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
             return res.status(403).json({ mensaje: 'La generación se habilita cuando finaliza el período de inscripción' });
         }
 
+        etapa = 'validar la categoría y consultar mezclas existentes';
         const evento = eventoDe(ronda.categoria);
         if (!evento) {
             return res.status(422).json({ mensaje: `La categoría "${ronda.categoria}" no está soportada por este port` });
@@ -300,7 +301,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
         if (error.code === 'QUEUE_FULL' || error.code === 'TIMEOUT') {
             return res.status(503).json({ mensaje: 'El generador está ocupado o tardó demasiado. Volvé a intentar más tarde.' });
         }
-        return res.status(500).json({ mensaje: 'No se pudieron generar las mezclas' });
+        return res.status(500).json({ mensaje: 'No se pudieron generar las mezclas', etapa });
     } finally {
         connection?.release();
     }
