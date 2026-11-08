@@ -301,7 +301,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
         if (error.code === 'QUEUE_FULL' || error.code === 'TIMEOUT') {
             return res.status(503).json({ mensaje: 'El generador está ocupado o tardó demasiado. Volvé a intentar más tarde.' });
         }
-        return res.status(500).json({ mensaje: 'No se pudieron generar las mezclas', etapa });
+        return res.status(500).json({ mensaje: `No se pudieron generar las mezclas (falló al ${etapa})`, etapa });
     } finally {
         connection?.release();
     }
