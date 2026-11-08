@@ -1,6 +1,4 @@
 const router = require('express').Router();
-const path = require('path');
-const { pathToFileURL } = require('url');
 const db = require('../../config/db/conexion');
 const verificarToken = require('../../middleware/authMiddleware');
 const { ROLES, permitirRoles } = require('../../middleware/autorizacion');
@@ -23,8 +21,8 @@ const EVENTOS = new Map([
 let motorPromise;
 function cargarMotor() {
     if (!motorPromise) {
-        const archivo = path.resolve(__dirname, '../../../port/dist/index.js');
-        motorPromise = import(pathToFileURL(archivo).href).catch((error) => {
+        // Import estático en forma dinámica para que Vercel incluya el port y sus archivos en la función.
+        motorPromise = import('../../../port/dist/index.js').catch((error) => {
             motorPromise = null;
             throw error;
         });
@@ -145,6 +143,66 @@ router.get('/torneos/:idTorneo/listado', verificarToken, permitirRoles(ROLES.ORG
     } catch (error) {
         console.error('Error al listar mezclas del torneo:', error.message);
         return res.status(500).json({ mensaje: 'No se pudieron obtener las mezclas del torneo' });
+    }
+});
+
+// El organizador propietario puede borrar todas las mezclas de una ronda/categoría.
+router.delete('/torneos/:idTorneo/categorias/:idCategoria/rondas/:idRonda', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, res) => {
+    const idTorneo = validarId(req.params.idTorneo);
+    const idCategoria = validarId(req.params.idCategoria);
+    const idRonda = validarId(req.params.idRonda);
+    if (!idTorneo || !idCategoria || !idRonda) {
+        return res.status(400).json({ mensaje: 'El torneo, la categoría o la ronda no son válidos' });
+    }
+
+    let connection;
+    try {
+        const [rondas] = await db.execute(
+            `SELECT t.idUsuario AS idOrganizador
+             FROM torneos t
+             INNER JOIN rondas_x_categoria_x_torneo rct
+                ON rct.idTorneo = t.idTorneo AND rct.idCategoria = ? AND rct.idRonda = ?
+             WHERE t.idTorneo = ?`,
+            [idCategoria, idRonda, idTorneo]
+        );
+        if (!rondas.length) return res.status(404).json({ mensaje: 'No se encontró esa ronda para la categoría y torneo' });
+        if (!puedeGestionar(req.usuario, { idOrganizador: rondas[0].idOrganizador })) {
+            return res.status(403).json({ mensaje: 'Solo el organizador dueño del torneo puede borrar mezclas' });
+        }
+
+        // La tabla mezclas identifica las filas por torneo y ronda, no por categoría.
+        const [[compartida]] = await db.execute(
+            'SELECT COUNT(DISTINCT idCategoria) AS categorias FROM rondas_x_categoria_x_torneo WHERE idTorneo = ? AND idRonda = ?',
+            [idTorneo, idRonda]
+        );
+        if (Number(compartida.categorias) > 1) {
+            return res.status(409).json({ mensaje: 'No se pueden borrar mezclas por categoría porque esta ronda está compartida y la tabla no distingue la categoría' });
+        }
+
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+        const [torneos] = await connection.execute(
+            'SELECT idUsuario FROM torneos WHERE idTorneo = ? FOR UPDATE', [idTorneo]
+        );
+        if (!torneos.length) {
+            await connection.rollback();
+            return res.status(404).json({ mensaje: 'No se encontró el torneo' });
+        }
+        if (Number(torneos[0].idUsuario) !== Number(req.usuario.idUsuario)) {
+            await connection.rollback();
+            return res.status(403).json({ mensaje: 'Solo el organizador dueño del torneo puede borrar mezclas' });
+        }
+        const [resultado] = await connection.execute(
+            'DELETE FROM mezclas WHERE idTorneo = ? AND idRonda = ?', [idTorneo, idRonda]
+        );
+        await connection.commit();
+        return res.json({ mensaje: 'Se borraron las mezclas de la ronda', eliminadas: resultado.affectedRows });
+    } catch (error) {
+        if (connection) await connection.rollback();
+        console.error('Error al borrar mezclas de una ronda:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudieron borrar las mezclas de la ronda' });
+    } finally {
+        connection?.release();
     }
 });
 
