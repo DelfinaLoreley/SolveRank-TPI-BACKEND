@@ -1,6 +1,4 @@
 const router = require('express').Router();
-const path = require('path');
-const { pathToFileURL } = require('url');
 const db = require('../../config/db/conexion');
 const verificarToken = require('../../middleware/authMiddleware');
 const { ROLES, permitirRoles } = require('../../middleware/autorizacion');
@@ -23,8 +21,8 @@ const EVENTOS = new Map([
 let motorPromise;
 function cargarMotor() {
     if (!motorPromise) {
-        const archivo = path.resolve(__dirname, '../../../port/dist/index.js');
-        motorPromise = import(pathToFileURL(archivo).href).catch((error) => {
+        // Import estático en forma dinámica para que Vercel incluya el port y sus archivos en la función.
+        motorPromise = import('../../../port/dist/index.js').catch((error) => {
             motorPromise = null;
             throw error;
         });
@@ -148,6 +146,66 @@ router.get('/torneos/:idTorneo/listado', verificarToken, permitirRoles(ROLES.ORG
     }
 });
 
+// El organizador propietario puede borrar todas las mezclas de una ronda/categoría.
+router.delete('/torneos/:idTorneo/categorias/:idCategoria/rondas/:idRonda', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, res) => {
+    const idTorneo = validarId(req.params.idTorneo);
+    const idCategoria = validarId(req.params.idCategoria);
+    const idRonda = validarId(req.params.idRonda);
+    if (!idTorneo || !idCategoria || !idRonda) {
+        return res.status(400).json({ mensaje: 'El torneo, la categoría o la ronda no son válidos' });
+    }
+
+    let connection;
+    try {
+        const [rondas] = await db.execute(
+            `SELECT t.idUsuario AS idOrganizador
+             FROM torneos t
+             INNER JOIN rondas_x_categoria_x_torneo rct
+                ON rct.idTorneo = t.idTorneo AND rct.idCategoria = ? AND rct.idRonda = ?
+             WHERE t.idTorneo = ?`,
+            [idCategoria, idRonda, idTorneo]
+        );
+        if (!rondas.length) return res.status(404).json({ mensaje: 'No se encontró esa ronda para la categoría y torneo' });
+        if (!puedeGestionar(req.usuario, { idOrganizador: rondas[0].idOrganizador })) {
+            return res.status(403).json({ mensaje: 'Solo el organizador dueño del torneo puede borrar mezclas' });
+        }
+
+        // La tabla mezclas identifica las filas por torneo y ronda, no por categoría.
+        const [[compartida]] = await db.execute(
+            'SELECT COUNT(DISTINCT idCategoria) AS categorias FROM rondas_x_categoria_x_torneo WHERE idTorneo = ? AND idRonda = ?',
+            [idTorneo, idRonda]
+        );
+        if (Number(compartida.categorias) > 1) {
+            return res.status(409).json({ mensaje: 'No se pueden borrar mezclas por categoría porque esta ronda está compartida y la tabla no distingue la categoría' });
+        }
+
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+        const [torneos] = await connection.execute(
+            'SELECT idUsuario FROM torneos WHERE idTorneo = ? FOR UPDATE', [idTorneo]
+        );
+        if (!torneos.length) {
+            await connection.rollback();
+            return res.status(404).json({ mensaje: 'No se encontró el torneo' });
+        }
+        if (Number(torneos[0].idUsuario) !== Number(req.usuario.idUsuario)) {
+            await connection.rollback();
+            return res.status(403).json({ mensaje: 'Solo el organizador dueño del torneo puede borrar mezclas' });
+        }
+        const [resultado] = await connection.execute(
+            'DELETE FROM mezclas WHERE idTorneo = ? AND idRonda = ?', [idTorneo, idRonda]
+        );
+        await connection.commit();
+        return res.json({ mensaje: 'Se borraron las mezclas de la ronda', eliminadas: resultado.affectedRows });
+    } catch (error) {
+        if (connection) await connection.rollback();
+        console.error('Error al borrar mezclas de una ronda:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudieron borrar las mezclas de la ronda' });
+    } finally {
+        connection?.release();
+    }
+});
+
 // Genera un lote no oficial una sola vez por torneo, ronda y grupo.
 router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, res) => {
     const idTorneo = validarId(req.params.idTorneo);
@@ -158,6 +216,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
     }
 
     let connection;
+    let etapa = 'consultar los datos de la ronda';
     try {
         const ronda = await obtenerDatosRonda(idTorneo, idRonda);
         if (!ronda) return res.status(404).json({ mensaje: 'No se encontró la ronda en ese torneo' });
@@ -168,6 +227,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
             return res.status(403).json({ mensaje: 'La generación se habilita cuando finaliza el período de inscripción' });
         }
 
+        etapa = 'validar la categoría y consultar mezclas existentes';
         const evento = eventoDe(ronda.categoria);
         if (!evento) {
             return res.status(422).json({ mensaje: `La categoría "${ronda.categoria}" no está soportada por este port` });
@@ -180,6 +240,7 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
             return res.status(409).json({ mensaje: 'Este grupo ya tiene mezclas. No se regeneran ni reemplazan.' });
         }
 
+        etapa = 'cargar el generador';
         const motor = await cargarMotor();
         const opciones = { event: evento };
         const cantidadIntentos = Number(ronda.cantidadIntentos);
@@ -189,12 +250,14 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
             }
             opciones.count = cantidadIntentos;
         }
+        etapa = 'generar las secuencias';
         const lote = await motor.generateScrambles(opciones);
         const secuencias = lote.attempts.flatMap((intento) => intento.scrambles.map((mezcla) => mezcla.text));
         if (!secuencias.length || secuencias.length > MAX_MEZCLAS) {
             return res.status(422).json({ mensaje: 'El port devolvió una cantidad de mezclas no válida' });
         }
 
+        etapa = 'guardar las secuencias en la base de datos';
         connection = await db.getConnection();
         await connection.beginTransaction();
         await connection.execute('SELECT idTorneo FROM torneos WHERE idTorneo = ? FOR UPDATE', [idTorneo]);
@@ -231,14 +294,14 @@ router.post('/torneos/:idTorneo/rondas/:idRonda/generar', verificarToken, permit
         });
     } catch (error) {
         if (connection) await connection.rollback();
-        console.error('Error al generar mezclas con el port:', error.message);
+        console.error(`Error al generar mezclas (${etapa}):`, error.code || error.name || 'ERROR', error.stack || error.message);
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(409).json({ mensaje: 'Este grupo ya tiene mezclas y no se pueden reemplazar' });
         }
         if (error.code === 'QUEUE_FULL' || error.code === 'TIMEOUT') {
             return res.status(503).json({ mensaje: 'El generador está ocupado o tardó demasiado. Volvé a intentar más tarde.' });
         }
-        return res.status(500).json({ mensaje: 'No se pudieron generar las mezclas' });
+        return res.status(500).json({ mensaje: `No se pudieron generar las mezclas (falló al ${etapa})`, etapa });
     } finally {
         connection?.release();
     }

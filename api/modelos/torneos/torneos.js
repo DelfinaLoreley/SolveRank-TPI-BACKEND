@@ -74,8 +74,8 @@ router.get('/catalogos', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async
         const [ciudades] = await db.execute('SELECT idCiudad, ciudad, idProvincia FROM ciudades ORDER BY ciudad');
         const [categorias] = await db.execute(`SELECT idCategoria, categoria FROM categorias WHERE ${CATEGORIAS_EXCLUIDAS_SQL} ORDER BY idCategoria`);
         const [formatos] = await db.execute('SELECT idFormato, formato FROM formatos ORDER BY idFormato');
-        const [jueces] = await db.execute("SELECT u.idUsuario, u.Nombre AS nombre, u.apellido FROM usuarios u INNER JOIN tipos_usuarios t ON t.idTipoUsuario=u.idTipoUsuario WHERE LOWER(t.Nombre)=LOWER(?) ORDER BY u.Nombre, u.apellido", [ROLES.JUEZ]);
-        const [delegados] = await db.execute("SELECT u.idUsuario, u.Nombre AS nombre, u.apellido FROM usuarios u INNER JOIN tipos_usuarios t ON t.idTipoUsuario=u.idTipoUsuario WHERE LOWER(t.Nombre)=LOWER(?) ORDER BY u.Nombre, u.apellido", [ROLES.DELEGADO]);
+        const [jueces] = await db.execute("SELECT u.idUsuario, u.Nombre AS nombre, u.apellido FROM usuarios u INNER JOIN tipos_usuarios t ON t.idTipoUsuario=u.idTipoUsuario WHERE u.eliminado_en IS NULL AND LOWER(t.Nombre)=LOWER(?) ORDER BY u.Nombre, u.apellido", [ROLES.JUEZ]);
+        const [delegados] = await db.execute("SELECT u.idUsuario, u.Nombre AS nombre, u.apellido FROM usuarios u INNER JOIN tipos_usuarios t ON t.idTipoUsuario=u.idTipoUsuario WHERE u.eliminado_en IS NULL AND LOWER(t.Nombre)=LOWER(?) ORDER BY u.Nombre, u.apellido", [ROLES.DELEGADO]);
         return res.json({ paises, provincias, ciudades, categorias, formatos, jueces, delegados });
     } catch (error) {
         console.error('Error al cargar catálogos de torneo:', error.message);
@@ -104,7 +104,7 @@ async function usuariosConRol(connection, ids, rol) {
         `SELECT u.idUsuario
          FROM usuarios u
          INNER JOIN tipos_usuarios t ON t.idTipoUsuario = u.idTipoUsuario
-         WHERE u.idUsuario IN (${marcadores}) AND LOWER(t.Nombre) = LOWER(?)`,
+         WHERE u.eliminado_en IS NULL AND u.idUsuario IN (${marcadores}) AND LOWER(t.Nombre) = LOWER(?)`,
         [...ids, rol]
     );
     return usuarios.length === ids.length;
@@ -213,6 +213,7 @@ router.get('/:idTorneo/resultados/acceso', verificarToken, permitirRoles(ROLES.O
                     r.tiempoLimite, r.porcentajeAvance, f.formato, f.cantidad_Solves AS cantidadIntentos,
                     (SELECT COUNT(DISTINCT ci.idUsuario)
                      FROM categorias_x_inscripcion ci
+                     INNER JOIN usuarios u_activos ON u_activos.idUsuario = ci.idUsuario AND u_activos.eliminado_en IS NULL
                      WHERE ci.idTorneo = rct.idTorneo AND ci.idCategoria = rct.idCategoria) AS totalCompetidores,
                     (SELECT COUNT(DISTINCT i.idUsuario)
                      FROM intentos_x_competidor i
@@ -231,7 +232,7 @@ router.get('/:idTorneo/resultados/acceso', verificarToken, permitirRoles(ROLES.O
              LEFT JOIN formato_x_categoria_x_torneo fct
                 ON fct.idTorneo = rct.idTorneo AND fct.idCategoria = rct.idCategoria
              LEFT JOIN formatos f ON f.idFormato = fct.idFormato
-             WHERE rct.idTorneo = ?
+             WHERE rct.idTorneo = ? AND u.eliminado_en IS NULL
              ORDER BY c.categoria, rct.idRonda`,
             [idTorneo]
         );
@@ -293,7 +294,7 @@ router.get('/:idTorneo/resultados/publicos/completo', async (req, res) => {
              LEFT JOIN formatos f ON f.idFormato = fct.idFormato
              INNER JOIN intentos_x_competidor i
                 ON i.idTorneo = rct.idTorneo AND i.idRonda = rct.idRonda
-             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario AND u.eliminado_en IS NULL
              LEFT JOIN paises p ON p.idPais = u.idPais
              WHERE rct.idTorneo = ?
              ORDER BY c.idCategoria, rct.idRonda, u.Nombre, u.apellido, i.id`,
@@ -351,9 +352,9 @@ router.get('/:idTorneo/live', async (req, res) => {
         const [competidores] = await db.execute(
             `SELECT DISTINCT u.idUsuario, CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre, p.pais
              FROM usuarios_x_torneo ux
-             INNER JOIN usuarios u ON u.idUsuario = ux.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = ux.idUsuario AND u.eliminado_en IS NULL
              LEFT JOIN paises p ON p.idPais = u.idPais
-             WHERE ux.idTorneo = ?
+             WHERE ux.idTorneo = ? AND u.eliminado_en IS NULL
              ORDER BY nombre`,
             [idTorneo]
         );
@@ -370,7 +371,7 @@ router.get('/:idTorneo/live', async (req, res) => {
              LEFT JOIN formatos f ON f.idFormato = fct.idFormato
              INNER JOIN categorias_x_inscripcion ci
                 ON ci.idTorneo = rct.idTorneo AND ci.idCategoria = rct.idCategoria
-             INNER JOIN usuarios u ON u.idUsuario = ci.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = ci.idUsuario AND u.eliminado_en IS NULL
              LEFT JOIN paises p ON p.idPais = u.idPais
              LEFT JOIN intentos_x_competidor i
                 ON i.idTorneo = rct.idTorneo AND i.idRonda = rct.idRonda AND i.idUsuario = u.idUsuario
@@ -470,7 +471,7 @@ router.get('/:idTorneo/resultados/rondas/:idRonda', verificarToken, permitirRole
             `SELECT u.idUsuario, u.wcaid, CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre,
                     p.pais, COUNT(DISTINCT ci.idCategoria) AS categorias
              FROM usuarios_x_torneo ux
-             INNER JOIN usuarios u ON u.idUsuario = ux.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = ux.idUsuario AND u.eliminado_en IS NULL
              LEFT JOIN paises p ON p.idPais = u.idPais
              INNER JOIN categorias_x_inscripcion ci
                 ON ci.idUsuario = ux.idUsuario AND ci.idTorneo = ux.idTorneo
@@ -637,7 +638,7 @@ router.get('/records', async (req, res) => {
                 ON fct.idTorneo = rct.idTorneo AND fct.idCategoria = rct.idCategoria
              INNER JOIN formatos f ON f.idFormato = fct.idFormato
              INNER JOIN categorias c ON c.idCategoria = rct.idCategoria
-             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario AND u.eliminado_en IS NULL
              LEFT JOIN paises p ON p.idPais = u.idPais
              WHERE ${filtros.join(' AND ')}
              ORDER BY c.idCategoria, i.idTorneo, i.idRonda, u.idUsuario, i.id`,
@@ -697,8 +698,8 @@ router.get('/records', async (req, res) => {
         });
         const [[estadisticas]] = await db.execute(
             `SELECT
-                (SELECT COUNT(DISTINCT u.idUsuario) FROM usuarios u INNER JOIN tipos_usuarios tu ON tu.idTipoUsuario = u.idTipoUsuario WHERE LOWER(tu.Nombre) IN ('competidor', 'juez')) AS competidores,
-                (SELECT COUNT(DISTINCT u.idPais) FROM usuarios u INNER JOIN tipos_usuarios tu ON tu.idTipoUsuario = u.idTipoUsuario WHERE LOWER(tu.Nombre) IN ('competidor', 'juez') AND u.idPais IS NOT NULL) AS paises,
+                (SELECT COUNT(DISTINCT u.idUsuario) FROM usuarios u INNER JOIN tipos_usuarios tu ON tu.idTipoUsuario = u.idTipoUsuario WHERE u.eliminado_en IS NULL AND LOWER(tu.Nombre) IN ('competidor', 'juez')) AS competidores,
+                (SELECT COUNT(DISTINCT u.idPais) FROM usuarios u INNER JOIN tipos_usuarios tu ON tu.idTipoUsuario = u.idTipoUsuario WHERE u.eliminado_en IS NULL AND LOWER(tu.Nombre) IN ('competidor', 'juez') AND u.idPais IS NOT NULL) AS paises,
                 (SELECT COUNT(*) FROM categorias WHERE ${CATEGORIAS_EXCLUIDAS_SQL}) AS categorias,
                 (SELECT COUNT(*) FROM intentos_x_competidor i INNER JOIN torneos t ON t.idTorneo = i.idTorneo WHERE t.fecha_fin < CURDATE()) AS resultadosRegistrados`
         );
@@ -760,7 +761,7 @@ router.get('/rankings', async (req, res) => {
              INNER JOIN formato_x_categoria_x_torneo fct
                 ON fct.idTorneo = rct.idTorneo AND fct.idCategoria = rct.idCategoria
              INNER JOIN formatos f ON f.idFormato = fct.idFormato
-             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario AND u.eliminado_en IS NULL
              LEFT JOIN paises p ON p.idPais = u.idPais
              LEFT JOIN generos g ON g.id = u.idGenero
              WHERE ${filtros}
@@ -853,10 +854,10 @@ router.get('/rankings', async (req, res) => {
             `SELECT
                 (SELECT COUNT(DISTINCT u.idUsuario)
                  FROM usuarios u INNER JOIN tipos_usuarios tu ON tu.idTipoUsuario = u.idTipoUsuario
-                 WHERE LOWER(tu.Nombre) IN ('competidor', 'juez')) AS competidores,
+                 WHERE u.eliminado_en IS NULL AND LOWER(tu.Nombre) IN ('competidor', 'juez')) AS competidores,
                 (SELECT COUNT(DISTINCT u.idPais)
                  FROM usuarios u INNER JOIN tipos_usuarios tu ON tu.idTipoUsuario = u.idTipoUsuario
-                 WHERE LOWER(tu.Nombre) IN ('competidor', 'juez') AND u.idPais IS NOT NULL) AS paises,
+                 WHERE u.eliminado_en IS NULL AND LOWER(tu.Nombre) IN ('competidor', 'juez') AND u.idPais IS NOT NULL) AS paises,
                 (SELECT COUNT(*) FROM categorias WHERE ${CATEGORIAS_EXCLUIDAS_SQL}) AS categorias,
                 (SELECT COUNT(*) FROM intentos_x_competidor i
                  INNER JOIN torneos t ON t.idTorneo = i.idTorneo WHERE t.fecha_fin < CURDATE()) AS resultadosRegistrados`
@@ -919,7 +920,7 @@ router.get('/ranking/:idCategoria', async (req, res) => {
              FROM intentos_x_competidor i
              INNER JOIN rondas_x_categoria_x_torneo rct
                 ON rct.idRonda = i.idRonda AND rct.idTorneo = i.idTorneo
-             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = i.idUsuario AND u.eliminado_en IS NULL
              LEFT JOIN paises p ON p.idPais = u.idPais
              WHERE rct.idCategoria = ?
              GROUP BY u.idUsuario, u.Nombre, u.apellido, u.avatar_url, p.pais
@@ -953,7 +954,7 @@ router.get('/mi-actividad', verificarToken, permitirRoles(ROLES.COMPETIDOR, ROLE
                     DATE_FORMAT(t.Fecha_fin_Inscripcion, '%Y-%m-%d %H:%i:%s') AS Fecha_fin_Inscripcion,
                     t.limite_participantes, t.pathImagen, t.Lugar_Venue, t.direccion,
                     p.pais, pr.provincia, c.ciudad,
-                    COUNT(DISTINCT ux2.idUsuario) AS inscriptos,
+                    COUNT(DISTINCT ux2_activo.idUsuario) AS inscriptos,
                     COUNT(DISTINCT cxt.idCategoria) AS categorias,
                     GROUP_CONCAT(DISTINCT cat.categoria ORDER BY cat.idCategoria SEPARATOR '|') AS categoriasLista
              FROM torneos t
@@ -964,6 +965,7 @@ router.get('/mi-actividad', verificarToken, permitirRoles(ROLES.COMPETIDOR, ROLE
              LEFT JOIN jueces_x_torneo j ON j.idTorneo = t.idTorneo
              LEFT JOIN delegados_X_torneo d ON d.idtorneo = t.idTorneo
              LEFT JOIN usuarios_x_torneo ux2 ON ux2.idTorneo = t.idTorneo
+             LEFT JOIN usuarios ux2_activo ON ux2_activo.idUsuario = ux2.idUsuario AND ux2_activo.eliminado_en IS NULL
              LEFT JOIN categorias_x_torneo cxt ON cxt.idTorneo = t.idTorneo
              LEFT JOIN categorias cat ON cat.idCategoria = cxt.idCategoria AND ${CATEGORIAS_EXCLUIDAS_SQL}
              WHERE ${condicion}
@@ -1006,7 +1008,7 @@ router.get('/favoritos', verificarToken, async (req, res) => {
                     DATE_FORMAT(t.Fecha_fin_Inscripcion, '%Y-%m-%d %H:%i:%s') AS Fecha_fin_Inscripcion,
                     t.limite_participantes, t.pathImagen, t.Lugar_Venue,
                     p.pais, pr.provincia, c.ciudad,
-                    COUNT(DISTINCT ux.idUsuario) AS inscriptos,
+                    COUNT(DISTINCT ux_activo.idUsuario) AS inscriptos,
                     COUNT(DISTINCT cxt.idCategoria) AS categorias,
                     GROUP_CONCAT(DISTINCT cat.categoria ORDER BY cat.idCategoria SEPARATOR '|') AS categoriasLista
              FROM torneos_favoritos tf
@@ -1015,6 +1017,7 @@ router.get('/favoritos', verificarToken, async (req, res) => {
              LEFT JOIN provincias pr ON pr.idProvincia = t.idProvicncia
              LEFT JOIN ciudades c ON c.idCiudad = t.idCiudad
              LEFT JOIN usuarios_x_torneo ux ON ux.idTorneo = t.idTorneo
+             LEFT JOIN usuarios ux_activo ON ux_activo.idUsuario = ux.idUsuario AND ux_activo.eliminado_en IS NULL
              LEFT JOIN categorias_x_torneo cxt ON cxt.idTorneo = t.idTorneo
              LEFT JOIN categorias cat ON cat.idCategoria = cxt.idCategoria AND ${CATEGORIAS_EXCLUIDAS_SQL}
              WHERE tf.idUsuario = ?
@@ -1077,14 +1080,15 @@ router.get('/detalle/:idTorneo', async (req, res) => {
                     t.limite_participantes, t.pathImagen, t.Lugar_Venue,
                     t.direccion, t.Contacto_Organizador,
                     p.pais, pr.provincia, c.ciudad,
-                    COUNT(DISTINCT ux.idUsuario) AS inscriptos,
+                    COUNT(DISTINCT ux_activo.idUsuario) AS inscriptos,
                     CONCAT_WS(' ', org.Nombre, org.apellido) AS organizador
              FROM torneos t
-             INNER JOIN usuarios org ON org.idUsuario = t.idUsuario
+             LEFT JOIN usuarios org ON org.idUsuario = t.idUsuario AND org.eliminado_en IS NULL
              LEFT JOIN paises p ON p.idPais = t.idPais
              LEFT JOIN provincias pr ON pr.idProvincia = t.idProvicncia
              LEFT JOIN ciudades c ON c.idCiudad = t.idCiudad
              LEFT JOIN usuarios_x_torneo ux ON ux.idTorneo = t.idTorneo
+             LEFT JOIN usuarios ux_activo ON ux_activo.idUsuario = ux.idUsuario AND ux_activo.eliminado_en IS NULL
              WHERE t.idTorneo = ?
              GROUP BY t.idTorneo`,
             [idTorneo]
@@ -1122,14 +1126,14 @@ router.get('/detalle/:idTorneo', async (req, res) => {
         const [jueces] = await db.execute(
             `SELECT CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre
              FROM jueces_x_torneo j
-             INNER JOIN usuarios u ON u.idUsuario = j.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = j.idUsuario AND u.eliminado_en IS NULL
              WHERE j.idTorneo = ? ORDER BY u.Nombre, u.apellido`,
             [idTorneo]
         );
         const [delegados] = await db.execute(
             `SELECT CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre
              FROM delegados_X_torneo d
-             INNER JOIN usuarios u ON u.idUsuario = d.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = d.idUsuario AND u.eliminado_en IS NULL
              WHERE d.idtorneo = ? ORDER BY u.Nombre, u.apellido`,
             [idTorneo]
         );
@@ -1326,7 +1330,7 @@ router.get('/', async (req, res) => {
                     t.limite_participantes,
                     t.pathImagen, t.Lugar_Venue, t.direccion,
                     p.pais, pr.provincia, c.ciudad,
-                    COUNT(DISTINCT ux.idUsuario) AS inscriptos,
+                    COUNT(DISTINCT ux_activo.idUsuario) AS inscriptos,
                     COUNT(DISTINCT cxt.idCategoria) AS categorias,
                     GROUP_CONCAT(DISTINCT cat.categoria ORDER BY cat.idCategoria SEPARATOR '|') AS categoriasLista
              FROM torneos t
@@ -1334,6 +1338,7 @@ router.get('/', async (req, res) => {
              LEFT JOIN provincias pr ON pr.idProvincia = t.idProvicncia
              LEFT JOIN ciudades c ON c.idCiudad = t.idCiudad
              LEFT JOIN usuarios_x_torneo ux ON ux.idTorneo = t.idTorneo
+             LEFT JOIN usuarios ux_activo ON ux_activo.idUsuario = ux.idUsuario AND ux_activo.eliminado_en IS NULL
              LEFT JOIN categorias_x_torneo cxt ON cxt.idTorneo = t.idTorneo
              LEFT JOIN categorias cat ON cat.idCategoria = cxt.idCategoria
              GROUP BY t.idTorneo
@@ -1343,7 +1348,7 @@ router.get('/', async (req, res) => {
             `SELECT COUNT(DISTINCT u.idUsuario) AS total
              FROM usuarios u
              INNER JOIN tipos_usuarios tu ON tu.idTipoUsuario = u.idTipoUsuario
-             WHERE LOWER(tu.Nombre) IN (LOWER(?), LOWER(?))`,
+             WHERE u.eliminado_en IS NULL AND LOWER(tu.Nombre) IN (LOWER(?), LOWER(?))`,
             [ROLES.COMPETIDOR, ROLES.JUEZ]
         );
         const [[torneosEsteAnio]] = await db.execute(
@@ -1352,7 +1357,7 @@ router.get('/', async (req, res) => {
         const [[paisesInscritos]] = await db.execute(
             `SELECT COUNT(DISTINCT u.idPais) AS total
              FROM usuarios_x_torneo ux
-             INNER JOIN usuarios u ON u.idUsuario = ux.idUsuario
+             INNER JOIN usuarios u ON u.idUsuario = ux.idUsuario AND u.eliminado_en IS NULL
              WHERE u.idPais IS NOT NULL`
         );
         const [[resultadosRegistrados]] = await db.execute(
@@ -1384,7 +1389,7 @@ router.get('/mis-torneos', verificarToken, permitirRoles(ROLES.ORGANIZADOR), asy
                     DATE_FORMAT(t.Fecha_fin_Inscripcion, '%Y-%m-%d %H:%i:%s') AS Fecha_fin_Inscripcion,
                     t.limite_participantes, t.pathImagen, t.Lugar_Venue,
                     p.pais, pr.provincia, c.ciudad,
-                    COUNT(DISTINCT ux.idUsuario) AS inscriptos,
+                    COUNT(DISTINCT ux_activo.idUsuario) AS inscriptos,
                     COUNT(DISTINCT cxt.idCategoria) AS categorias,
                     COUNT(DISTINCT rct.idRonda) AS rondasTotales,
                     COUNT(DISTINCT CASE WHEN m.id IS NOT NULL THEN rct.idRonda END) AS rondasConMezclas,
@@ -1394,6 +1399,7 @@ router.get('/mis-torneos', verificarToken, permitirRoles(ROLES.ORGANIZADOR), asy
              LEFT JOIN provincias pr ON pr.idProvincia = t.idProvicncia
              LEFT JOIN ciudades c ON c.idCiudad = t.idCiudad
              LEFT JOIN usuarios_x_torneo ux ON ux.idTorneo = t.idTorneo
+             LEFT JOIN usuarios ux_activo ON ux_activo.idUsuario = ux.idUsuario AND ux_activo.eliminado_en IS NULL
              LEFT JOIN categorias_x_torneo cxt ON cxt.idTorneo = t.idTorneo
              LEFT JOIN rondas_x_categoria_x_torneo rct ON rct.idTorneo = t.idTorneo
              LEFT JOIN mezclas m ON m.idTorneo = t.idTorneo AND m.idRonda = rct.idRonda
