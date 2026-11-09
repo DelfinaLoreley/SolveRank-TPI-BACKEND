@@ -1,7 +1,4 @@
 node_modules/
-dist/
-!port/dist/
-!port/dist/**
 tools/toolchain/
 tools/native/target/
 tools/native/staged/
