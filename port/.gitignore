@@ -1,5 +1,4 @@
 node_modules/
-dist/
 tools/toolchain/
 tools/native/target/
 tools/native/staged/
