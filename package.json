@@ -6,6 +6,9 @@
   "author": "Gutierrez Delfina",
   "type": "commonjs",
   "main": "api/index.js",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "start": "node api/index.js",
     "dev": "nodemon api/index.js",

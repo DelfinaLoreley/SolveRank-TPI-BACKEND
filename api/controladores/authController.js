@@ -228,7 +228,7 @@ async function login(req, res) {
                     t.Nombre AS rol
              FROM usuarios u
              INNER JOIN tipos_usuarios t ON t.idTipoUsuario = u.idTipoUsuario
-             WHERE u.email = ?`,
+             WHERE u.email = ? AND u.eliminado_en IS NULL`,
             [correo]
         );
 
@@ -319,7 +319,7 @@ async function miusuario(req, res) {
                 wcaid,
                 perfil_completo
             FROM usuarios
-            WHERE idUsuario = ?;`,
+            WHERE idUsuario = ? AND eliminado_en IS NULL;`,
             [req.usuario.idUsuario]
         );
 

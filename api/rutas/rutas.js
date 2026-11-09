@@ -26,6 +26,7 @@ adminRouter.get('/usuarios', adminController.listarUsuarios);
 adminRouter.get('/roles', adminController.listarRoles);
 adminRouter.put('/usuarios/:idUsuario/rol', adminController.cambiarRol);
 adminRouter.post('/usuarios', adminController.crearUsuario);
+adminRouter.delete('/usuarios/:idUsuario', adminController.eliminarUsuario);
 router.use('/admin', adminRouter);
 
 module.exports = router;

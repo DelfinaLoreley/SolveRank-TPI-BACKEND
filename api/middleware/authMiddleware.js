@@ -40,7 +40,7 @@ async function verificarToken(req, res, next) {
             `SELECT u.idUsuario, u.idTipoUsuario, t.Nombre AS rol
              FROM usuarios u
              INNER JOIN tipos_usuarios t ON t.idTipoUsuario = u.idTipoUsuario
-             WHERE u.idUsuario = ?`,
+             WHERE u.idUsuario = ? AND u.eliminado_en IS NULL`,
             [datos.idUsuario]
         );
         if (!usuarios.length) return res.status(401).json({ mensaje: 'El usuario ya no existe' });
