@@ -1170,6 +1170,82 @@ router.get('/detalle/:idTorneo', async (req, res) => {
     }
 });
 
+// Competidores inscriptos en el torneo. Los resultados históricos no dependen de esta lista.
+router.get('/:idTorneo/competidores', async (req, res) => {
+    const idTorneo = idValido(req.params.idTorneo);
+    if (!idTorneo) return res.status(400).json({ mensaje: 'El torneo indicado no es válido' });
+    try {
+        const [torneos] = await db.execute('SELECT idTorneo FROM torneos WHERE idTorneo = ?', [idTorneo]);
+        if (!torneos.length) return res.status(404).json({ mensaje: 'No se encontró el torneo' });
+        const [competidores] = await db.execute(
+            `SELECT u.idUsuario, u.Nombre AS nombre, u.apellido, u.wcaid, p.pais,
+                    GROUP_CONCAT(DISTINCT c.categoria ORDER BY c.categoria SEPARATOR ', ') AS categorias
+             FROM usuarios_x_torneo ux
+             INNER JOIN usuarios u ON u.idUsuario = ux.idUsuario AND u.eliminado_en IS NULL
+             LEFT JOIN paises p ON p.idPais = u.idPais
+             LEFT JOIN categorias_x_inscripcion ci
+                ON ci.idUsuario = ux.idUsuario AND ci.idTorneo = ux.idTorneo
+             LEFT JOIN categorias c ON c.idCategoria = ci.idCategoria
+             WHERE ux.idTorneo = ?
+             GROUP BY u.idUsuario, u.Nombre, u.apellido, u.wcaid, p.pais
+             ORDER BY u.apellido, u.Nombre`,
+            [idTorneo]
+        );
+        return res.json({ competidores });
+    } catch (error) {
+        console.error('Error al listar competidores del torneo:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudieron obtener los competidores del torneo' });
+    }
+});
+
+// Quita la inscripción y categorías; conserva intactos los resultados ya cargados.
+router.delete('/:idTorneo/competidores/:idUsuario', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async (req, res) => {
+    const idTorneo = idValido(req.params.idTorneo);
+    const idUsuario = idValido(req.params.idUsuario);
+    if (!idTorneo || !idUsuario) return res.status(400).json({ mensaje: 'El torneo o el competidor indicado no es válido' });
+
+    let connection;
+    try {
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+        const [torneos] = await connection.execute(
+            'SELECT idUsuario FROM torneos WHERE idTorneo = ? FOR UPDATE', [idTorneo]
+        );
+        if (!torneos.length) {
+            await connection.rollback();
+            return res.status(404).json({ mensaje: 'No se encontró el torneo' });
+        }
+        if (Number(torneos[0].idUsuario) !== Number(req.usuario.idUsuario)) {
+            await connection.rollback();
+            return res.status(403).json({ mensaje: 'Solo el organizador propietario puede quitar competidores del torneo' });
+        }
+        const [inscripcion] = await connection.execute(
+            'SELECT 1 FROM usuarios_x_torneo WHERE idTorneo = ? AND idUsuario = ? LIMIT 1 FOR UPDATE',
+            [idTorneo, idUsuario]
+        );
+        if (!inscripcion.length) {
+            await connection.rollback();
+            return res.status(404).json({ mensaje: 'El competidor no está inscripto en este torneo' });
+        }
+        await connection.execute(
+            'DELETE FROM categorias_x_inscripcion WHERE idTorneo = ? AND idUsuario = ?',
+            [idTorneo, idUsuario]
+        );
+        await connection.execute(
+            'DELETE FROM usuarios_x_torneo WHERE idTorneo = ? AND idUsuario = ?',
+            [idTorneo, idUsuario]
+        );
+        await connection.commit();
+        return res.json({ mensaje: 'Se quitó la inscripción del competidor; sus resultados se conservaron' });
+    } catch (error) {
+        if (connection) await connection.rollback();
+        console.error('Error al quitar competidor del torneo:', error.message);
+        return res.status(500).json({ mensaje: 'No se pudo quitar la inscripción del competidor' });
+    } finally {
+        connection?.release();
+    }
+});
+
 // Inscripción de competidores y jueces (excepto jueces designados en este torneo).
 router.get('/:idTorneo/inscripcion/estado', verificarToken, permitirRoles(ROLES.COMPETIDOR, ROLES.JUEZ), async (req, res) => {
     const idTorneo = Number(req.params.idTorneo);
