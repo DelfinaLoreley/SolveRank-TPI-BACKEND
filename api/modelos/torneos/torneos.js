@@ -232,7 +232,7 @@ router.get('/:idTorneo/resultados/acceso', verificarToken, permitirRoles(ROLES.O
              LEFT JOIN formato_x_categoria_x_torneo fct
                 ON fct.idTorneo = rct.idTorneo AND fct.idCategoria = rct.idCategoria
              LEFT JOIN formatos f ON f.idFormato = fct.idFormato
-             WHERE rct.idTorneo = ? AND u.eliminado_en IS NULL
+             WHERE rct.idTorneo = ?
              ORDER BY c.categoria, rct.idRonda`,
             [idTorneo]
         );
