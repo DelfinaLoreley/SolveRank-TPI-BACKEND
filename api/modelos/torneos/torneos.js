@@ -1124,14 +1124,14 @@ router.get('/detalle/:idTorneo', async (req, res) => {
             [idTorneo]
         );
         const [jueces] = await db.execute(
-            `SELECT CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre
+            `SELECT j.idUsuario, CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre
              FROM jueces_x_torneo j
              INNER JOIN usuarios u ON u.idUsuario = j.idUsuario AND u.eliminado_en IS NULL
              WHERE j.idTorneo = ? ORDER BY u.Nombre, u.apellido`,
             [idTorneo]
         );
         const [delegados] = await db.execute(
-            `SELECT CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre
+            `SELECT d.idUsuario, CONCAT_WS(' ', u.Nombre, u.apellido) AS nombre
              FROM delegados_X_torneo d
              INNER JOIN usuarios u ON u.idUsuario = d.idUsuario AND u.eliminado_en IS NULL
              WHERE d.idtorneo = ? ORDER BY u.Nombre, u.apellido`,
@@ -1158,7 +1158,9 @@ router.get('/detalle/:idTorneo', async (req, res) => {
                 ...torneos[0],
                 categorias: categoriasDetalle,
                 jueces: jueces.map((item) => item.nombre),
+                juecesIds: jueces.map((item) => Number(item.idUsuario)),
                 delegados: delegados.map((item) => item.nombre),
+                delegadosIds: delegados.map((item) => Number(item.idUsuario)),
                 importante: []
             },
             categorias,
@@ -1541,6 +1543,15 @@ router.put('/:idTorneo', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async
     const fechaFin = typeof body.fecha_fin === 'string' ? body.fecha_fin.replace('T', ' ') : '';
     const fechaInicioInscripcion = body.Fecha_Inicio_Inscripcion;
     const fechaFinInscripcion = body.Fecha_fin_Inscripcion;
+    const actualizarDesignaciones = body.jueces !== undefined || body.delegados !== undefined;
+    const jueces = body.jueces === undefined ? null : normalizarIds(body.jueces);
+    const delegados = body.delegados === undefined ? null : normalizarIds(body.delegados);
+    if ((body.jueces !== undefined && !jueces) || (body.delegados !== undefined && !delegados)) {
+        return res.status(400).json({ mensaje: 'Las listas de jueces y delegados deben contener IDs válidos' });
+    }
+    if (jueces?.includes(Number(req.usuario.idUsuario)) || delegados?.includes(Number(req.usuario.idUsuario))) {
+        return res.status(400).json({ mensaje: 'El organizador no puede designarse como juez o delegado' });
+    }
     const fechasValidas = fechaTorneoValida(fechaInicio, true)
         && fechaTorneoValida(fechaFin, true)
         && fechaTorneoValida(fechaInicioInscripcion)
@@ -1588,6 +1599,13 @@ router.put('/:idTorneo', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async
             return res.status(400).json({ mensaje: 'El límite no puede ser menor a la cantidad de competidores inscriptos' });
         }
 
+        if (actualizarDesignaciones &&
+            ((jueces && !(await usuariosConRol(connection, jueces, ROLES.JUEZ))) ||
+             (delegados && !(await usuariosConRol(connection, delegados, ROLES.DELEGADO))))) {
+            await connection.rollback();
+            return res.status(400).json({ mensaje: 'Cada persona designada debe tener el rol correspondiente y una cuenta activa' });
+        }
+
         await connection.execute(
             `UPDATE torneos
              SET nombre = ?, fecha_Inicio = ?, fecha_fin = ?,
@@ -1604,6 +1622,20 @@ router.put('/:idTorneo', verificarToken, permitirRoles(ROLES.ORGANIZADOR), async
                 Number(body.limite_participantes), idTorneo, req.usuario.idUsuario
             ]
         );
+        if (actualizarDesignaciones) {
+            if (jueces) {
+                await connection.execute('DELETE FROM jueces_x_torneo WHERE idTorneo = ?', [idTorneo]);
+                for (const idUsuario of jueces) {
+                    await connection.execute('INSERT INTO jueces_x_torneo (idTorneo, idUsuario) VALUES (?, ?)', [idTorneo, idUsuario]);
+                }
+            }
+            if (delegados) {
+                await connection.execute('DELETE FROM delegados_X_torneo WHERE idtorneo = ?', [idTorneo]);
+                for (const idUsuario of delegados) {
+                    await connection.execute('INSERT INTO delegados_X_torneo (idtorneo, idUsuario) VALUES (?, ?)', [idTorneo, idUsuario]);
+                }
+            }
+        }
         await connection.commit();
         return res.json({ mensaje: 'Torneo actualizado correctamente' });
     } catch (error) {
